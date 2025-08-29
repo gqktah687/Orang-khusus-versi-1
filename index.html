@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>SIBI + Handwriting OCR</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: black; color: white; }
+    canvas { position: absolute; top:0; left:0; }
+    #ui { position: absolute; top: 10px; left: 10px; font-size: 18px; font-family: monospace; background: rgba(0,0,0,0.5); padding: 5px; border-radius: 5px; }
+  </style>
+</head>
+<body>
+  <video id="input_video" style="display:none;"></video>
+  <canvas id="output_canvas"></canvas>
+  <canvas id="draw_canvas"></canvas>
+  <div id="ui">
+    <div id="gesture">Huruf Gesture: -</div>
+    <div id="ocr">Huruf Tulisan: -</div>
+    <div id="sentence">Kalimat: </div>
+  </div>
+
+  <!-- Mediapipe -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <!-- Tesseract.js -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const drawCanvas = document.getElementById('draw_canvas');
+    const drawCtx = drawCanvas.getContext('2d');
+
+    const gestureDiv = document.getElementById('gesture');
+    const ocrDiv = document.getElementById('ocr');
+    const sentenceDiv = document.getElementById('sentence');
+
+    let sentence = "";
+    let lastLetter = "";
+    let stableLetter = null, stableStart = 0;
+    const STABLE_DELAY = 500;
+    const TOL = 0.05;
+
+    let drawing = false;
+    let lastDrawTime = 0;
+
+    // Resize canvases
+    function resize() {
+      canvasElement.width = window.innerWidth;
+      canvasElement.height = window.innerHeight;
+      drawCanvas.width = window.innerWidth;
+      drawCanvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // ========== Gesture Functions ==========
+    function allFingersFolded(lm) {
+      return (lm[8].y > lm[6].y - TOL && lm[12].y > lm[10].y - TOL &&
+              lm[16].y > lm[14].y - TOL && lm[20].y > lm[18].y - TOL);
+    }
+    function isOpenPalm(lm) { const tips=[8,12,16,20], pips=[6,10,14,18]; return tips.every((t,i)=> lm[t].y < lm[pips[i]].y - TOL); }
+    function isFist(lm) { return allFingersFolded(lm); }
+    function isPointOne(lm) { return (lm[8].y < lm[6].y - TOL && lm[12].y > lm[10].y - TOL && lm[16].y > lm[14].y - TOL && lm[20].y > lm[18].y - TOL); }
+    function isPeace(lm) { return (lm[8].y < lm[6].y - TOL && lm[12].y < lm[10].y - TOL && lm[16].y > lm[14].y - TOL && lm[20].y > lm[18].y - TOL); }
+    function isThumbsUp(lm) { return lm[4].y < lm[5].y - TOL && allFingersFolded(lm); }
+    function isOK(lm) { const d = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y); return d < 0.07; }
+
+    function detectLetter(lm) {
+      if (isFist(lm)) return "A";
+      if (isOpenPalm(lm)) return "B";
+      if (isPointOne(lm)) return "D";
+      if (isPeace(lm)) return "V";
+      if (isThumbsUp(lm)) return "L";
+      if (isOK(lm)) return "O";
+      return null;
+    }
+
+    function speak(text) {
+      const synth = window.speechSynthesis;
+      const utter = new SpeechSynthesisUtterance(text);
+      synth.speak(utter);
+    }
+
+    // OCR recognition
+    async function runOCR() {
+      const dataURL = drawCanvas.toDataURL("image/png");
+      const { data: { text } } = await Tesseract.recognize(dataURL, 'eng');
+      let clean = text.trim().toUpperCase();
+      if (clean.length > 0) {
+        const char = clean[0];
+        ocrDiv.innerText = "Huruf Tulisan: " + char;
+        sentence += char;
+        sentenceDiv.innerText = "Kalimat: " + sentence;
+        speak(char);
+
+        // jika kalimat sudah lebih panjang, ulang kata penuh
+        if (sentence.length > 1) {
+          setTimeout(()=> speak(sentence), 500);
+        }
+      }
+      // reset canvas coretan
+      drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+    }
+
+    // ========== Mediapipe Results ==========
+    function onResults(results) {
+      canvasCtx.save();
+      canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+      canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+      if (results.multiHandLandmarks) {
+        for (const landmarks of results.multiHandLandmarks) {
+          drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+          drawLandmarks(canvasCtx, landmarks, {color: '#FFFF00', lineWidth: 3});
+
+          // Gesture detection
+          const letter = detectLetter(landmarks);
+          const now = Date.now();
+          if (letter) {
+            if (letter !== stableLetter) {
+              stableLetter = letter; stableStart = now;
+            } else if (now - stableStart >= STABLE_DELAY) {
+              if (letter !== lastLetter) {
+                lastLetter = letter;
+                gestureDiv.innerText = "Huruf Gesture: " + letter;
+                sentence += letter;
+                sentenceDiv.innerText = "Kalimat: " + sentence;
+                speak(letter);
+              }
+            }
+          }
+
+          // Drawing with index finger tip (landmark 8)
+          const x = landmarks[8].x * canvasElement.width;
+          const y = landmarks[8].y * canvasElement.height;
+          if (!drawing) {
+            drawCtx.beginPath();
+            drawCtx.moveTo(x,y);
+            drawing = true;
+          } else {
+            drawCtx.lineTo(x,y);
+            drawCtx.strokeStyle = "red";
+            drawCtx.lineWidth = 4;
+            drawCtx.stroke();
+          }
+          lastDrawTime = now;
+        }
+      } else {
+        drawing = false;
+      }
+      canvasCtx.restore();
+
+      // jika ada jeda > 1500ms, jalankan OCR
+      if (Date.now() - lastDrawTime > 1500 && drawing) {
+        drawing = false;
+        runOCR();
+      }
+    }
+
+    const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoElement, { onFrame: async () => { await hands.send({image: videoElement}); }, width: 640, height: 480 });
+    camera.start();
+  </script>
+</body>
+</html>
